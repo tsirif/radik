@@ -9,9 +9,46 @@
 #endif
 
 #ifdef ENABLE_BF16
-#include "bf16/hie_bfloat16.hpp"
-#include "bf16/hie_bfloat16_cmath.hpp"
+#include <cuda_bf16.h>
 #endif
+
+namespace radix_topk {
+
+// Explicit conversion helpers to work around PyTorch's disabled conversion operators
+template<typename To, typename From>
+__device__ __forceinline__ To convert_type(const From& val) {
+    return static_cast<To>(val);
+}
+
+// Forward declaration for VT
+template <typename T, int N>
+struct VT;
+
+#ifdef ENABLE_FP16
+template<>
+__device__ __forceinline__ float convert_type<float, __half>(const __half& val) {
+    return __half2float(val);
+}
+
+template<>
+__device__ __forceinline__ __half convert_type<__half, float>(const float& val) {
+    return __float2half(val);
+}
+#endif
+
+#ifdef ENABLE_BF16
+template<>
+__device__ __forceinline__ float convert_type<float, __nv_bfloat16>(const __nv_bfloat16& val) {
+    return __bfloat162float(val);
+}
+
+template<>
+__device__ __forceinline__ __nv_bfloat16 convert_type<__nv_bfloat16, float>(const float& val) {
+    return __float2bfloat16(val);
+}
+#endif
+
+} // namespace radix_topk
 
 /**
  * @brief If enabled, the NaN filter will quietly parse potential NaNs in
@@ -73,7 +110,7 @@ struct alignas(sizeof(T) * N) VT {
     __device__ __forceinline__ explicit operator VT<P, N>() const {
         VT<P, N> res;
         for (int i = 0; i < N; ++i) {
-            res[i] = static_cast<P>(data[i]);
+            res[i] = convert_type<P, T>(data[i]);
         }
         return res;
     }
@@ -102,7 +139,7 @@ struct ComputeT<half> {
 
 #ifdef ENABLE_BF16
 template <>
-struct ComputeT<hie::bfloat16> {
+struct ComputeT<__nv_bfloat16> {
     using type = float;
 };
 #endif
@@ -124,7 +161,7 @@ struct ShuffleComputeT<half> {
 
 #ifdef ENABLE_BF16
 template <>
-struct ShuffleComputeT<hie::bfloat16> {
+struct ShuffleComputeT<__nv_bfloat16> {
     using type = float;
 };
 #endif
@@ -146,8 +183,8 @@ __device__ __forceinline__ bool isNaN<>(half x) {
 
 #ifdef ENABLE_BF16
 template <>
-__device__ __forceinline__ bool isNaN<>(hie::bfloat16 x) {
-    return std::isnan(x);
+__device__ __forceinline__ bool isNaN<>(__nv_bfloat16 x) {
+    return __hisnan(x);
 }
 #endif
 
@@ -168,8 +205,8 @@ __device__ __forceinline__ bool isInf<>(half x) {
 
 #ifdef ENABLE_BF16
 template <>
-__device__ __forceinline__ bool isInf<>(hie::bfloat16 x) {
-    return std::isinf(x);
+__device__ __forceinline__ bool isInf<>(__nv_bfloat16 x) {
+    return __hisinf(x);
 }
 #endif
 
@@ -231,21 +268,28 @@ __device__ __forceinline__ half getNegInf<half>() {
 #endif
 
 #ifdef ENABLE_BF16
+// Helper function to create bfloat16 from raw bits
+__device__ __forceinline__ __nv_bfloat16 rawToBfloat16(unsigned short x) {
+    __nv_bfloat16 val;
+    asm("{  mov.b16 %0, %1;}\n" : "=h"(__BFLOAT16_TO_US(val)) : "h"(x));
+    return val;
+}
+
 template <>
-__device__ __forceinline__ hie::bfloat16 getMax<hie::bfloat16>() {
-    return std::numeric_limits<hie::bfloat16>::max();
+__device__ __forceinline__ __nv_bfloat16 getMax<__nv_bfloat16>() {
+    return rawToBfloat16(0x7f7f);  // Max finite bfloat16 value
 }
 template <>
-__device__ __forceinline__ hie::bfloat16 getMin<hie::bfloat16>() {
-    return std::numeric_limits<hie::bfloat16>::lowest();
+__device__ __forceinline__ __nv_bfloat16 getMin<__nv_bfloat16>() {
+    return rawToBfloat16(0xff7f);  // Min finite bfloat16 value (most negative)
 }
 template <>
-__device__ __forceinline__ hie::bfloat16 getPosInf<hie::bfloat16>() {
-    return std::numeric_limits<hie::bfloat16>::infinity();
+__device__ __forceinline__ __nv_bfloat16 getPosInf<__nv_bfloat16>() {
+    return rawToBfloat16(0x7f80);  // Positive infinity
 }
 template <>
-__device__ __forceinline__ hie::bfloat16 getNegInf<hie::bfloat16>() {
-    return (- std::numeric_limits<hie::bfloat16>::infinity());
+__device__ __forceinline__ __nv_bfloat16 getNegInf<__nv_bfloat16>() {
+    return rawToBfloat16(0xff80);  // Negative infinity
 }
 #endif
 
@@ -259,7 +303,7 @@ __device__ __forceinline__ typename ComputeT<T>::type sampleScaler(
     CompT scaler(0);
     if (WITHSCALE) {
         // TODO: use PTX LDG to improve caching
-        scaler = static_cast<CompT>(dataIn[start]);
+        scaler = convert_type<CompT, T>(dataIn[start]);
         if (isNaN(scaler) || isInf(scaler)) {
             scaler = 0;
         }
@@ -281,7 +325,7 @@ template <bool WITHSCALE, bool LARGEST, typename T>
 __device__ __forceinline__ typename ComputeT<T>::type scaling(
     const T &val_o, const typename ComputeT<T>::type &scaler) {
     using CompT = typename ComputeT<T>::type;
-    CompT val = static_cast<CompT>(val_o);
+    CompT val = convert_type<CompT, T>(val_o);
 #ifdef CONFIG_RADIX_TOPK_ENABLE_NAN_FILTER
     //! filter NaN
     val = isNaN(val) ? (LARGEST ? getMin<CompT>() : getMax<CompT>()) : val;
@@ -294,7 +338,7 @@ __device__ __forceinline__ typename ComputeT<VT<T, N>>::type scaling(
     const VT<T, N> &val_o, const typename ComputeT<T>::type &scaler) {
     using CompT = typename ComputeT<T>::type;
     using CompVec = typename ComputeT<VT<T, N>>::type;
-    CompVec val = static_cast<CompVec>(val_o);
+    CompVec val = static_cast<CompVec>(val_o);  // This uses the VT conversion operator which already uses convert_type
 #ifdef CONFIG_RADIX_TOPK_ENABLE_NAN_FILTER
     //! filter NaN
     #pragma unroll

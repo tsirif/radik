@@ -45,13 +45,13 @@ __device__ __forceinline__ void cas(ValType *valCache, IdxType *idxCache,
 
     using ShuffleT = typename ShuffleComputeT<ValType>::type;
 
-    ShuffleT myVal = static_cast<ShuffleT>(valCache[tid]);
+    ShuffleT myVal = convert_type<ShuffleT, ValType>(valCache[tid]);
     IdxType myIdx = idxCache[tid];
 
     ShuffleT dstVal;
     IdxType dstIdx;
     if (SEGMENT > WARP_SIZE) {
-        dstVal = static_cast<ShuffleT>(valCache[dst]);
+        dstVal = convert_type<ShuffleT, ValType>(valCache[dst]);
         dstIdx = idxCache[dst];
     } else {
         dstVal = __shfl_sync(0xffffffff, myVal, dst & (WARP_SIZE - 1));
@@ -65,10 +65,10 @@ __device__ __forceinline__ void cas(ValType *valCache, IdxType *idxCache,
     bool swap = ascend ? (high ? (dstVal_s > myVal_s) : (dstVal_s < myVal_s))
                        : (high ? (dstVal_s < myVal_s) : (dstVal_s > myVal_s));
     if (swap) {
-        valCache[tid] = static_cast<ValType>(dstVal);
+        valCache[tid] = convert_type<ValType, ShuffleT>(dstVal);
         idxCache[tid] = dstIdx;
     } else {
-        valCache[tid] = static_cast<ValType>(myVal);
+        valCache[tid] = convert_type<ValType, ShuffleT>(myVal);
         idxCache[tid] = myIdx;
     }
     __syncthreads();

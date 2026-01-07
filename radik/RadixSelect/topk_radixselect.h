@@ -156,7 +156,7 @@ void topKRadixSelectL(const ValType *valIn,
     // second iter
     CUDA_CHECK(cudaStreamSynchronize(stream));
     int maxTaskLen = *std::max_element(taskLenHost.begin(), taskLenHost.end());
-    if (maxTaskLen != 1) {
+    if (maxTaskLen > 1) {  // Changed from != 1 to > 1 to handle maxTaskLen == 0
         // clear hist and globalCount
         int gridSize = (maxTaskLen + 1023) / 1024;
         CUDA_CHECK(cudaMemsetAsync(histPtr, 0, sizeof(int) * ((1 << 12) + 1) * taskNum, stream));
@@ -194,7 +194,7 @@ void topKRadixSelectL(const ValType *valIn,
     // third iter
     CUDA_CHECK(cudaStreamSynchronize(stream));
     maxTaskLen = *std::max_element(taskLenHost.begin(), taskLenHost.end());
-    if (maxTaskLen != 1) {
+    if (maxTaskLen > 1) {  // Changed from != 1 to > 1 to handle maxTaskLen == 0
         int gridSize = (maxTaskLen + 255) / 256;
         // clear hist and globalCount
         CUDA_CHECK(cudaMemsetAsync(histPtr + 3840 * taskNum, 0,
